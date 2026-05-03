@@ -316,9 +316,46 @@ contract C4Submission is Test {
     // ═══════════════════════════════════════════════════════════
 
     function test_submissionValidity() public {
-        // ─── Placeholder — replace with your PoC ───
-        // _deposit(user1, 10_000e6);
-        // assertEq(usdm.balanceOf(user1), 10_000e6);
-        // assertEq(usdc.balanceOf(address(vault)), 10_000e6);
+        // ═══════════════════════════════════════════════════════════════
+        //  PoC: YieldEscrow liquidity is excluded from redemption funding
+        //  Finding: M-02 — Settled yield cannot be used to cover pending shortfall
+        // ═══════════════════════════════════════════════════════════════
+
+        // ── SETUP: User deposits and creates a large pending redemption obligation ──
+        _deposit(user1, 2_000e6);
+        _requestRedeem(user1, 1_900e6);
+        assertEq(redeemEscrow.shortfall(), 1_900e6, "initial shortfall");
+
+        // ── STEP 1: Operator settles yield while redemption shortfall exists ──
+        vm.warp(block.timestamp + 25 hours);
+        vm.startPrank(operator);
+        _mockVaultL1SpotUsdc(2_100e8);
+        uint256 yieldSettled = 100_000; // 0.1 USDC
+        vault.settle(yieldSettled);
+        vm.stopPrank();
+
+        assertEq(usdc.balanceOf(address(yieldEscrow)), yieldSettled, "yield escrow balance");
+        assertEq(usdc.balanceOf(address(vault)), 1_999_900_000, "vault balance after settle");
+
+        // ── STEP 2: Add a second redemption request to exceed the remaining vault balance ──
+        _requestRedeem(user1, 100e6);
+        assertEq(redeemEscrow.shortfall(), 2_000e6, "shortfall after second request");
+
+        // ── STEP 3: Operator funds redemptions using only vault balance ──
+        vm.startPrank(operator);
+        vault.fundRedemptions(0);
+        vm.stopPrank();
+
+        uint256 remainingShortfall = redeemEscrow.shortfall();
+        uint256 yieldEscrowBalance = usdc.balanceOf(address(yieldEscrow));
+        console.log("RedeemEscrow shortfall after fund:", remainingShortfall);
+        console.log("YieldEscrow balance (trapped):", yieldEscrowBalance);
+
+        assertEq(usdc.balanceOf(address(vault)), 0, "vault should have drained to repay available shortfall");
+        assertEq(remainingShortfall, yieldSettled, "remaining shortfall after funding");
+        assertEq(yieldEscrowBalance, yieldSettled, "yield remains trapped in YieldEscrow");
+        assertEq(remainingShortfall, yieldSettled, "remaining shortfall equals trapped yield");
     }
+
+
 }
